@@ -70,8 +70,9 @@ transcript mode — composed as one clean layout layer over pi's native transcri
 | left edge of the files dock | drag to change the dock width |
 | wheel over a panel (frame included) | scroll that panel |
 
-Drag-resizes behave like the matching commands: they last for the current window, and
-`/split-save` stores them.
+Releasing a drag on the band height or the Thinking–Tool Usage divider saves that size.
+Returning the divider to its original column keeps the original percentage, even if the
+terminal rounded or constrained the displayed width. Use `/split-save` to keep a resized files dock.
 
 ## Commands
 
@@ -83,24 +84,30 @@ Drag-resizes behave like the matching commands: they last for the current window
 | `/split-tools` | toggle the tool panel within the band |
 | `/split-tools-view` | compact ↔ full tool detail (full detail shows a head+tail output preview and inline image results; zoom implies full detail) |
 | `/split-tools-live [off]` | live output of a streaming tool in the tool panel: pins the newest one, or opens a picker when there is a choice (several streaming tools, or switching away from the pinned one); `off` returns to all tools |
-| `/split-tools-width <pct>` | tools panel width as % of the band (20–60, default 35) |
+| `/split-tools-width <pct>` | set and save the tools panel's share of the band (20–60%, default 35) |
 | `/files` | toggle the files panel (dock in fullscreen, overlay in regular mode) |
 | `/split-diff` | toggle the files panel's edit-diff subpanel (keep the file list only) |
 | `/split-trim-response` | full transcript ↔ response-only view |
 | `/split-divider [rule\|space]` | response-only separator between successive answers: `rule` = dim dashed line (default), `space` = blank line |
-| `/split-height <n>` | band height in rows (6–40) |
-| `/split-save` | persist the current layout as startup defaults for new windows |
+| `/split-height <n>` | set and save the band height in rows (6–40) |
+| `/split-save` | save the full layout as startup defaults |
 
-Toggles are session-local by default (concurrent windows don't clobber each other); only
-`/split-save` writes the config file.
+For `/split-height` and `/split-tools-width`, omit the argument to check the current value.
+Use decimal digits only (e.g. `35`, not `35%`). Values outside the range are clamped;
+invalid arguments leave both the display and the saved layout unchanged.
 
 ### Persisting your layout
 
-Tweaks you make with the toggle commands last for the current window only. When the layout
-looks right, run **`/split-save`** to store it as the startup defaults for *new* windows
-(which panels are on, band height, tools width, files dock width, tool detail mode,
-the thinking scope, the diff subpanel and the answer divider). `/split` then toggles between
-bare pi and that saved layout.
+Band height and tool width are saved in `~/.pi/agent/ui-panels.json` after a resize and
+restored on `/reload` and when starting or resuming a session. Each resize saves its own
+dimension to the shared defaults. Writes from this extension are serialized across Pi windows.
+If the lock stays busy for about 250 ms, the resize still applies to the current window;
+retry the resize to save it. If a crash leaves `ui-panels.json.lock`, stop every Pi process
+sharing this config before removing that stale lock.
+
+Run **`/split-save`** to store the full layout, including panel toggles, files dock width,
+tool detail mode, thinking scope, diff subpanel, and answer divider. `/split` then toggles
+between bare pi and the saved panel flags.
 
 The band and the dock need pi's fullscreen mode
 (`"tuiMode": "fullscreen"` in settings); the files panel falls back to an overlay in

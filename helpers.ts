@@ -68,6 +68,21 @@ export function bandToolsColsFor(total: number, pct: number): number {
 	return toolsW;
 }
 
+/** The displayed width loses information to rounding and minimums. A drag
+ * ending at the same visible divider must keep the original preference. */
+export function draggedToolsPct(total: number, startPct: number, deltaX: number): number {
+	if (deltaX === 0 || total <= 0) return startPct;
+	const startCols = bandToolsColsFor(total, startPct);
+	const pct = Math.max(20, Math.min(60, Math.round(((startCols - deltaX) * 100) / total)));
+	return bandToolsColsFor(total, pct) === startCols ? startPct : pct;
+}
+
+/** Parse a trimmed size argument in full before clamping it to the command's range. */
+export function parseBandSize(arg: string, min: number, max: number): number | undefined {
+	if (!/^\d+$/.test(arg)) return undefined;
+	return Math.max(min, Math.min(max, Number(arg)));
+}
+
 export const MIN_DOCK_COLS = 24;
 /** Columns the transcript side keeps when the files dock is resized. */
 export const DOCK_LEFT_RESERVE = 50;

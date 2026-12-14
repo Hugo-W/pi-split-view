@@ -30,10 +30,9 @@
  *   /files              toggle the files panel (dock in fullscreen, overlay otherwise)
  *   /split-tools-view   toggle tool panel compact ↔ full detail
  *   /split-trim-response toggle panel C: pi transcript ↔ response-only view
- *   /split-height <n>   set the top band height in rows (6–40)
- *   /split-save       persist current layout as startup defaults for NEW
- *                     windows (toggles are session-local by default, so
- *                     concurrent pi windows don't clobber each other)
+ *   /split-height <n>       set and save the top band height in rows (6–40)
+ *   /split-tools-width <n>  set and save the tool panel's share (20–60%)
+ *   /split-save            persist the full layout as startup defaults
  *
  * Panels use the measurement-safe architecture: no separate border-column
  * flanks; the ScrollView's always-on scrollbar (track styled as border) IS the right frame
@@ -113,6 +112,7 @@ import {
 } from "@earendil-works/pi-tui";
 import {
 	loadUiPanelsConfig,
+	saveBandDimension,
 	saveUiPanelsConfig,
 	normalizeConfig,
 	type ToolMode as ToolModeCfg,
@@ -131,12 +131,14 @@ import {
 	capDisplayLine,
 	capToolText,
 	dockColsFor as dockColsForManual,
+	draggedToolsPct,
 	formatDuration,
 	headTailPreview,
 	isCappedToolText,
 	lastImageBlock,
 	liveTailLines,
 	outputPreview,
+	parseBandSize,
 	truncateInline,
 	thoughtsSinceLastUser,
 	type ImageBlock,
@@ -243,8 +245,7 @@ let toolsScroll: ScrollView | null = null;
 let trimResponse = false;
 /** Top band height in rows (6–40, persisted; /split-height). */
 let bandHeight = 14;
-/** F: tools panel's share of the band width in percent (20–60, default 35,
- * persisted as toolsWidthPct; session-local, only /split-save writes it). */
+/** Tools panel's share of the band width in percent (20–60, default 35). */
 let toolsWidthPct = 35;
 /** Files dock width in cols set by dragging its edge (null = auto 25%,
  * 34–48). Session-local; persisted by /split-save as filesWidth. */
@@ -1184,7 +1185,11 @@ function applyGeometry(): void {
 }
 
 type DragKind = "height" | "tools" | "dock";
+/** Start in the dimension's own units: rows, tool percentage, or dock columns. */
 let drag: { kind: DragKind; x: number; y: number; start: number } | null = null;
+
+const BAND_SAVE_ERROR =
+	"Could not save panel size. Retry the resize; remove ui-panels.json.lock only after stopping every Pi process that shares this config.";
 
 function beginDrag(kind: DragKind, ev: TuiMouseEvent): TuiMouseEventResult {
 	const cols = tuiRef?.terminal?.columns ?? 120;
@@ -1193,32 +1198,43 @@ function beginDrag(kind: DragKind, ev: TuiMouseEvent): TuiMouseEventResult {
 			? bandHeight
 			: kind === "dock"
 				? dockColsFor(cols)
-				: bandToolsColsFor(bandBase(cols));
+				: toolsWidthPct;
 	drag = { kind, x: ev.screenX, y: ev.screenY, start };
 	return { capture: true };
 }
 
 function continueDrag(ev: TuiMouseEvent): TuiMouseEventResult {
 	const d = drag;
-	if (!d || ev.type === "release") {
-		drag = null;
-		return { handled: true };
-	}
-	if (ev.type !== "drag") return { handled: true };
+	if (!d || (ev.type !== "drag" && ev.type !== "release")) return { handled: true };
 	const cols = tuiRef?.terminal?.columns ?? 120;
-	if (d.kind === "height") {
-		// Never drag the band into its own auto-hide threshold (B2).
-		const rows = tuiRef?.terminal?.rows ?? 40;
-		const max = Math.max(6, Math.min(40, rows - 1 - MIN_ROWS_BELOW_BAND));
-		bandHeight = Math.max(6, Math.min(max, d.start + (ev.screenY - d.y)));
-	} else if (d.kind === "tools") {
-		const base = Math.max(1, bandBase(cols));
-		const w = d.start - (ev.screenX - d.x);
-		toolsWidthPct = Math.max(20, Math.min(60, Math.round((w * 100) / base)));
-	} else {
-		filesWidth = dockColsForManual(cols, d.start - (ev.screenX - d.x));
+	if (d.kind === "tools") {
+		// The terminal may report the last movement only in the release event.
+		const pct = draggedToolsPct(bandBase(cols), d.start, ev.screenX - d.x);
+		if (pct !== toolsWidthPct) {
+			toolsWidthPct = pct;
+			applyGeometry();
+		}
+	} else if (ev.type === "drag") {
+		if (d.kind === "height") {
+			// Never drag the band into its own auto-hide threshold (B2).
+			const rows = tuiRef?.terminal?.rows ?? 40;
+			const max = Math.max(6, Math.min(40, rows - 1 - MIN_ROWS_BELOW_BAND));
+			bandHeight = Math.max(6, Math.min(max, d.start + (ev.screenY - d.y)));
+		} else {
+			filesWidth = dockColsForManual(cols, d.start - (ev.screenX - d.x));
+		}
+		applyGeometry();
 	}
-	applyGeometry();
+	if (ev.type === "release") {
+		drag = null;
+		let saved = true;
+		if (d.kind === "height" && bandHeight !== d.start) {
+			saved = saveBandDimension("bandHeight", bandHeight);
+		} else if (d.kind === "tools" && toolsWidthPct !== d.start) {
+			saved = saveBandDimension("toolsWidthPct", toolsWidthPct);
+		}
+		if (!saved) notifyFn?.(BAND_SAVE_ERROR, "warning");
+	}
 	return { handled: true };
 }
 
@@ -2628,10 +2644,9 @@ export default function (pi: ExtensionAPI) {
 			// Full toggle pair (revised SV-01): OFF clears every panel flag so
 			// pi's native layout is fully restored (no band, no files dock, no
 			// trim/response-only swap). ON restores the panel flags saved as
-			// startup defaults (ui-panels.json, written by /split-save); if the
-			// saved layout has no panels on (or was never saved), fall back to
-			// the classic default of thinking + tools. Geometry (bandHeight,
-			// toolMode, toolsWidthPct) is session-local and not reset here.
+			// startup defaults (ui-panels.json); if the saved layout has no
+			// panels on, fall back to the classic default of thinking + tools.
+			// Keep the current dimensions and tool detail mode when toggling.
 			const wasOn = panelsActive();
 			if (wasOn) {
 				thinkingOn = false;
@@ -2782,42 +2797,48 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("split-height", {
 		description: "Set the top band height in rows (6-40)",
 		handler: async (args, ctx) => {
-			const n = Number.parseInt(String(args ?? "").trim(), 10);
-			if (Number.isNaN(n)) {
+			const arg = args.trim();
+			const n = parseBandSize(arg, 6, 40);
+			if (n === undefined) {
 				ctx.ui.notify(
-					`Band height: ${bandHeight} rows (usage: /split-height 6-40)`,
-					"info",
+					arg
+						? "Invalid height (usage: /split-height 6-40)"
+						: `Band height: ${bandHeight} rows (usage: /split-height 6-40)`,
+					arg ? "error" : "info",
 				);
 				return;
 			}
-			bandHeight = Math.max(6, Math.min(40, n));
+			bandHeight = n;
 			reconcileLayout(ctx.ui.theme);
-			ctx.ui.notify(`Band height: ${bandHeight} rows`, "info");
+			if (saveBandDimension("bandHeight", bandHeight)) {
+				ctx.ui.notify(`Band height: ${bandHeight} rows`, "info");
+			} else {
+				ctx.ui.notify(BAND_SAVE_ERROR, "warning");
+			}
 		},
 	});
 
 	pi.registerCommand("split-tools-width", {
 		description: "Set tools panel width as % of the band (20-60, default 35)",
 		handler: async (args, ctx) => {
-			const arg = String(args ?? "").trim();
-			if (!arg) {
+			const arg = args.trim();
+			const n = parseBandSize(arg, 20, 60);
+			if (n === undefined) {
 				ctx.ui.notify(
-					`Tools panel width: ${toolsWidthPct}% of the band (usage: /split-tools-width 20-60)`,
-					"info",
+					arg
+						? "Invalid percentage (usage: /split-tools-width 20-60)"
+						: `Tools panel width: ${toolsWidthPct}% of the band (usage: /split-tools-width 20-60)`,
+					arg ? "error" : "info",
 				);
 				return;
 			}
-			const n = Number.parseInt(arg, 10);
-			if (Number.isNaN(n)) {
-				ctx.ui.notify(
-					"Invalid percentage (usage: /split-tools-width 20-60)",
-					"error",
-				);
-				return;
-			}
-			toolsWidthPct = Math.max(20, Math.min(60, n));
+			toolsWidthPct = n;
 			reconcileLayout(ctx.ui.theme);
-			ctx.ui.notify(`Tools panel width: ${toolsWidthPct}%`, "info");
+			if (saveBandDimension("toolsWidthPct", toolsWidthPct)) {
+				ctx.ui.notify(`Tools panel width: ${toolsWidthPct}%`, "info");
+			} else {
+				ctx.ui.notify(BAND_SAVE_ERROR, "warning");
+			}
 		},
 	});
 

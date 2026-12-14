@@ -6,12 +6,14 @@ import {
 	capDisplayLine,
 	capToolText,
 	dockColsFor,
+	draggedToolsPct,
 	formatDuration,
 	headTailPreview,
 	isCappedToolText,
 	lastImageBlock,
 	liveTailLines,
 	outputPreview,
+	parseBandSize,
 	thoughtsSinceLastUser,
 	truncateInline,
 } from "../helpers.ts";
@@ -43,6 +45,30 @@ test("bandToolsColsFor applies the ratio and minimum clamps", () => {
 	assert.equal(bandToolsColsFor(60, 20), 20); // tools min 20
 	assert.equal(bandToolsColsFor(50, 60), 26); // think min 24
 	assert.equal(bandToolsColsFor(30, 50), 15); // both mins impossible → raw
+});
+
+test("dragging back to the same divider preserves the requested percentage", () => {
+	assert.equal(draggedToolsPct(80, 20, -4), 30); // 20 visible cols → 24
+	assert.equal(draggedToolsPct(80, 20, 0), 20); // not 25% from the tools minimum
+	assert.equal(draggedToolsPct(80, 20, 1), 20); // still at the same minimum
+	assert.equal(draggedToolsPct(50, 60, -1), 60); // same thinking minimum
+	assert.equal(draggedToolsPct(90, 35, 0), 35); // not 36% from rounding
+	assert.equal(draggedToolsPct(120, 42, -5), 46);
+	assert.equal(draggedToolsPct(120, 42, 100), 20);
+	assert.equal(draggedToolsPct(120, 42, -100), 60);
+});
+
+test("size arguments require decimal digits and still clamp to each command's range", () => {
+	for (const arg of ["", "18abc", "18.9", "41oops", "35%", "1e2", "18 30", "0x1f", "+20", "-1"]) {
+		assert.equal(parseBandSize(arg, 6, 40), undefined, arg);
+		assert.equal(parseBandSize(arg, 20, 60), undefined, arg);
+	}
+	assert.equal(parseBandSize("018", 6, 40), 18);
+	assert.equal(parseBandSize("0", 6, 40), 6);
+	assert.equal(parseBandSize("999", 6, 40), 40);
+	assert.equal(parseBandSize("1", 20, 60), 20);
+	assert.equal(parseBandSize("35", 20, 60), 35);
+	assert.equal(parseBandSize("9".repeat(400), 20, 60), 60);
 });
 
 test("dockColsFor: auto 25% clamped 34–48, manual clamped to the terminal", () => {

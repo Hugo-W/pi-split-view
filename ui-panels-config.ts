@@ -5,13 +5,18 @@
  * Defaults: thinking and tools default ON (when `split` is on); files defaults OFF.
  * `toolMode` defaults to "compact".
  *
- * IMPORTANT: the JSON on disk is a TEMPLATE of startup defaults, NOT live
- * state. Toggle commands only mutate in-process state (session-local);
- * only /split-save writes the current layout back to disk. This keeps
- * concurrent pi windows from clobbering each other's panels.
+ * The JSON stores startup defaults. Band resizes save the dimension that
+ * changed. /split-save saves the full layout, including panel toggles.
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmdirSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -127,33 +132,86 @@ export function normalizeConfig(raw: UiPanelsConfig): Required<{
 	};
 }
 
+function readConfig(): UiPanelsConfig {
+	const parsed: unknown = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new TypeError("Expected an object in ui-panels.json");
+	}
+	return parsed as UiPanelsConfig;
+}
+
 export function loadUiPanelsConfig(): UiPanelsConfig {
 	try {
-		// SV-12: validate the parsed root is a plain object before casting;
-		// JSON null, arrays or primitives fall back to defaults.
-		const parsed: unknown = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
-		if (
-			typeof parsed !== "object" ||
-			parsed === null ||
-			Array.isArray(parsed)
-		)
-			return {};
-		return parsed as UiPanelsConfig;
+		return readConfig();
 	} catch {
 		return {};
 	}
 }
 
-/** Persist the config. SV-13: returns whether the write actually succeeded
- * instead of swallowing the error, so callers can report the real outcome. */
-export function saveUiPanelsConfig(cfg: UiPanelsConfig): boolean {
+// Atomic mkdir serializes the read/merge/replace sequence. A crashed writer
+// can leave the directory behind; fail closed instead of guessing that another
+// process's lock is stale and potentially deleting a newly-acquired lock.
+const LOCK_PATH = `${CONFIG_PATH}.lock`;
+const LOCK_RETRY_DELAY = new Int32Array(new SharedArrayBuffer(4));
+const LOCK_WAIT_MS = 250;
+
+function acquireConfigLock(): boolean {
+	// Limit time spent on the UI thread, including timer overshoot on Windows.
+	const deadline = performance.now() + LOCK_WAIT_MS;
+	for (;;) {
+		try {
+			mkdirSync(LOCK_PATH);
+			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+			const remaining = deadline - performance.now();
+			if (remaining <= 0) return false;
+			Atomics.wait(LOCK_RETRY_DELAY, 0, 0, Math.min(5, remaining));
+		}
+	}
+}
+
+function writeConfig(getConfig: () => UiPanelsConfig): boolean {
+	if (!acquireConfigLock()) return false;
+	let temporaryPath: string | undefined;
 	try {
-		writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+		const config = getConfig();
+		temporaryPath = `${CONFIG_PATH}.${process.pid}.${Date.now()}.tmp`;
+		writeFileSync(temporaryPath, JSON.stringify(config, null, 2));
+		renameSync(temporaryPath, CONFIG_PATH);
 		return true;
 	} catch {
-		/* never break the extension on a config write failure */
+		try {
+			if (temporaryPath) rmSync(temporaryPath, { force: true });
+		} catch {
+			// A failed temp-file cleanup must not hide the write failure or skip unlock.
+		}
 		return false;
+	} finally {
+		try {
+			rmdirSync(LOCK_PATH);
+		} catch {
+			// Never recursively remove unexpected contents or undo a committed save.
+		}
 	}
+}
+
+export function saveBandDimension(key: "bandHeight" | "toolsWidthPct", value: number): boolean {
+	return writeConfig(() => {
+		let current: UiPanelsConfig;
+		try {
+			current = readConfig();
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			current = {};
+		}
+		return { ...current, [key]: value };
+	});
+}
+
+/** Persist the complete startup layout and report whether the write succeeded. */
+export function saveUiPanelsConfig(cfg: UiPanelsConfig): boolean {
+	return writeConfig(() => cfg);
 }
 
 /**
