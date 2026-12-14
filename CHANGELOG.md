@@ -2,6 +2,23 @@
 
 Notable changes to `pi-split-view`. Versioning is [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- The Thinking and Tool Usage panels remember the band height and divider position across
+  `/reload` and sessions. Each resize saves its dimension when the mouse is released or when
+  `/split-height` or `/split-tools-width` is used.
+
+### Fixed
+
+- Returning the divider to the same column preserves the original tool width percentage
+  instead of saving a rounded or minimum-constrained display width.
+- `/split-height` and `/split-tools-width` reject partial numbers such as `18abc` or `35%`
+  instead of changing the layout and saving the numeric prefix.
+- Layout saves acquire the lock in one step and wait only briefly for other writers.
+  A failed temporary-file cleanup no longer throws or prevents the lock release attempt.
+
 ## [1.5.0] — 2026-11-12
 
 ### Added
